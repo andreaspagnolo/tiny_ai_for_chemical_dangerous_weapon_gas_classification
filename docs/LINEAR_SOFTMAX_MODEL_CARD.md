@@ -28,7 +28,7 @@ Quantization preserved all predictions.
 
 Hardware timing and memory use depend on the exact exported network, the
 toolchain and the target. Record these separately using the [local hardware
-workflow](../README.md#local-st-edge-ai-core-and-stm32n6570-dk).
+workflow](../README.md#prova-a-con-stm32n6570-dk).
 
 ## Limitations
 
