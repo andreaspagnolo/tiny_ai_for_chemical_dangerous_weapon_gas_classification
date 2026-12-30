@@ -106,8 +106,8 @@ def tflite_details(model_path: str | Path) -> dict[str, Any]:
 
     interpreter = tf.lite.Interpreter(model_path=str(model_path), num_threads=1)
     interpreter.allocate_tensors()
-    inp = interpreter.get_input_details()[0]
-    out = interpreter.get_output_details()[0]
+    (inp,) = interpreter.get_input_details()
+    (out,) = interpreter.get_output_details()
     # XNNPACK adds DELEGATE pseudo-ops at runtime; they are not in the flatbuffer.
     ops = [entry["op_name"] for entry in interpreter._get_ops_details() if entry["op_name"] != "DELEGATE"]
     return {

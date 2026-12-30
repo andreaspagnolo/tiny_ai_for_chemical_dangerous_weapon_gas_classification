@@ -67,7 +67,7 @@ def verify_artifacts(config: dict[str, Any]) -> dict[str, Any]:
         },
         "stm32n6570_dk_benchmark": {
             "status": "not_run",
-            "reason": "Requires ST Developer Cloud credentials or a connected, provisioned physical board.",
+            "reason": "Requires a connected board running the matching validation firmware.",
         },
     }
     with (reports_dir / "deployment_readiness.json").open("w", encoding="utf-8") as stream:

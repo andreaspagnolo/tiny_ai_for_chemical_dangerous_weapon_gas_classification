@@ -40,7 +40,7 @@ together.
 The deterministic enumeration selects 7/2/2 groups with validation and test
 each containing one low and one high concentration. It minimizes sample-count
 and class-count deviation from 70/15/15 using metadata only. The final split is
-listed in the root README and fully serialized in `dataset_report.json`.
+serialized in the run's `reports/dataset_report.json`.
 
 There are 41 occurrences belonging to 20 exact-duplicate spectral patterns.
 Every pattern is contained in a single concentration and the audit confirms
@@ -57,8 +57,9 @@ input = clip(z, -8, 8) / 8
 ```
 
 The output is float32 in `[-1, 1]`. This per-spectrum transform needs no fitted
-statistics, so the exact same operation is available at inference. The C
-reference is in `firmware/raman_preprocess.c`.
+statistics, so the exact same operation is available at inference. The
+[C implementation](../application/raman_preprocess.h) uses the per-model
+`raman_model.h` produced by `make export_header` to quantize the result.
 
 ## Reproducibility outputs
 
@@ -72,4 +73,4 @@ reference is in `firmware/raman_preprocess.c`.
 - `data/processed/raman_shift_axis.csv`: exact input-axis order.
 
 Generated data are ignored by version control. Recreate them from the licensed
-source files with `raman-stm32 prepare`.
+source files with `make prepare`.

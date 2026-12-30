@@ -30,6 +30,7 @@ def _inspect(config: dict[str, Any]) -> dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="Project YAML configuration")
+    parser.add_argument("--model-dir", help="Root directory for models, reports and samples")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for name in ("inspect", "prepare", "train", "quantize", "evaluate", "verify", "all"):
         subparsers.add_parser(name)
@@ -54,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    config = load_config(args.config)
+    config = load_config(args.config, model_dir=args.model_dir)
     if args.command == "inspect":
         _print_json(_inspect(config))
     elif args.command == "prepare":

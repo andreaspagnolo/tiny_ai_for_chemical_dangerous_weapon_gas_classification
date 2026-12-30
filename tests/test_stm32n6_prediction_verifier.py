@@ -61,3 +61,32 @@ def test_n6_verifier_rejects_class_disagreement(tmp_path):
     _write(n6, "stedgeai_n6", last_class="TEP")
     with pytest.raises(AssertionError, match="differ from host"):
         verify_stm32n6_prediction(host, n6)
+
+
+def test_local_st_archive_compares_selected_rows_and_rejects_reordered_inputs(tmp_path):
+    import numpy as np
+    from scripts.verify_stm32n6_prediction import verify_target
+
+    samples = tmp_path / "samples/linear_softmax"
+    target = tmp_path / "validate_target"
+    samples.mkdir(parents=True)
+    target.mkdir()
+    x = np.arange(12, dtype=np.int8).reshape(12, 1, 1, 1)
+    y = np.eye(3)[np.repeat([0, 1, 2], 4)]
+    np.savez(samples / "validation_data.npz", x_test=x, y_test=y)
+    manifest = {
+        "output_quantization": {"scale": 1 / 256, "zero_point": -128},
+        "samples": [
+            {"test_index": i, "expected_host_scores_dequantized": dict(zip(CLASS_NAMES, y[i]))}
+            for i in range(1, len(x), 2)
+        ],
+    }
+    (samples / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    outputs = (y * 255 - 128).astype(np.int8)
+    outputs[::2] = 0  # Only the six selected rows are part of this check.
+    path = target / "network_val_io.npz"
+    np.savez(path, c_inputs_1=x, c_outputs_1=outputs)
+    assert verify_target(tmp_path) == pytest.approx(1 / 256)
+    np.savez(path, c_inputs_1=x[::-1], c_outputs_1=outputs)
+    with pytest.raises(ValueError, match="Board inputs differ"):
+        verify_target(tmp_path)

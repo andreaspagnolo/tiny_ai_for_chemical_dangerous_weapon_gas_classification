@@ -19,7 +19,7 @@ import yaml
 from sklearn.metrics import accuracy_score
 
 from .config import ensure_output_dirs, load_config, project_path
-from .constants import CLASS_NAMES, MODEL_INPUT_SHAPE
+from .constants import CLASS_NAMES, MODEL_INPUT_SHAPE, SPECTRAL_LENGTH
 from .data import load_prepared, snv_clip_scale
 from .evaluation import _classification_metrics, predict_tflite
 from .modeling import (
@@ -29,12 +29,53 @@ from .modeling import (
     tflite_details,
 )
 from .samples import export_board_samples
-from .verification import NPU_REFERENCE_OPERATORS
 
 
 DEFAULT_PROJECT_CONFIG = "configs/project/pipeline.yaml"
 DEFAULT_EXPERIMENT_CONFIG = "configs/project/linear_softmax_experiment.yaml"
 MODEL_STEM = "raman_linear_softmax"
+LINEAR_OPERATORS = ["RESHAPE", "FULLY_CONNECTED", "SOFTMAX"]
+
+
+def validate_linear_tflite(details: dict[str, Any], dtype: str) -> None:
+    """Reject incompatible exports, including swapped FP32 and INT8 files."""
+    for name, shape in (("input", [1, *MODEL_INPUT_SHAPE]), ("output", [1, len(CLASS_NAMES)])):
+        tensor = details[name]
+        if tensor["shape"] != shape or tensor["shape_signature"] != shape:
+            raise ValueError(f"Expected a static {name} shape of {shape}, got {tensor}")
+        if tensor["dtype"] != dtype:
+            raise ValueError(f"Expected {dtype} {name}, got {tensor['dtype']}")
+        if dtype == "int8" and (
+            not 0 < tensor["scale"] < float("inf") or not -128 <= tensor["zero_point"] <= 127
+        ):
+            raise ValueError(f"Invalid signed INT8 {name} quantization: {tensor}")
+    if details["operators"] != LINEAR_OPERATORS:
+        raise ValueError(f"Unexpected Linear Softmax operators: {details['operators']}")
+
+
+def export_model_header(config: dict[str, Any], details: dict[str, Any]) -> Path:
+    """Keep the firmware constants in sync with this particular TFLite export."""
+    validate_linear_tflite(details, "int8")
+    pre = config["data"]["preprocessing"]
+    path = project_path(config, config["paths"]["models_dir"]) / "raman_model.h"
+    path.write_text(
+        f"""/* Generated from the Linear Softmax INT8 model and preprocessing config. */
+#ifndef RAMAN_MODEL_H
+#define RAMAN_MODEL_H
+#define RAMAN_POINTS {SPECTRAL_LENGTH}
+#define RAMAN_CLASSES {len(CLASS_NAMES)}
+#define RAMAN_CLASS_NAMES {{{", ".join(json.dumps(name) for name in CLASS_NAMES)}}}
+#define RAMAN_CLIP {float(pre['clip_standard_deviations'])}
+#define RAMAN_EPSILON {float(pre['epsilon'])}
+#define RAMAN_INPUT_SCALE {details['input']['scale']:.9e}f
+#define RAMAN_INPUT_ZERO_POINT ({details['input']['zero_point']})
+#define RAMAN_OUTPUT_SCALE {details['output']['scale']:.9e}f
+#define RAMAN_OUTPUT_ZERO_POINT ({details['output']['zero_point']})
+#endif
+""",
+        encoding="utf-8",
+    )
+    return path
 
 
 def load_experiment_config(path: str | Path) -> dict[str, Any]:
@@ -179,10 +220,7 @@ def quantize_linear_softmax(
     details = tflite_details(output_path)
     details["representative_samples"] = int(len(indices))
     details["representative_source"] = "training split only"
-    if details["input"]["shape_signature"] != [1, 1, 512, 1]:
-        raise RuntimeError("Linear deployment model does not have static batch size one")
-    if not details["fully_integer_io"]:
-        raise RuntimeError("Linear quantized model does not have full INT8 I/O")
+    export_model_header(project_config, details)
     (reports_dir / "linear_softmax_quantization_report.json").write_text(
         json.dumps(details, indent=2), encoding="utf-8"
     )
@@ -206,6 +244,10 @@ def evaluate_linear_softmax(
     )
     float_path = models_dir / f"{MODEL_STEM}_float32.tflite"
     int8_path = models_dir / f"{MODEL_STEM}_int8.tflite"
+    float_details = tflite_details(float_path)
+    int8_details = tflite_details(int8_path)
+    validate_linear_tflite(float_details, "float32")
+    validate_linear_tflite(int8_details, "int8")
     linear_keras = keras_model.predict(x_test, batch_size=1, verbose=0)
     linear_float = predict_tflite(float_path, x_test)
     linear_int8 = predict_tflite(int8_path, x_test)
@@ -240,9 +282,12 @@ def evaluate_linear_softmax(
     result = {
         "experiment": experiment["experiment_name"],
         "training_origin": "trained_from_scratch_without_logistic_weight_transfer",
-        "split": "same held-out 6% and 75% concentration groups used by previous models",
+        "split": "held-out test concentrations",
         "test_samples": int(len(y_test)),
         "metrics": metrics,
+        "keras_float_tflite_agreement": float(
+            np.mean(np.argmax(linear_keras, axis=1) == np.argmax(linear_float, axis=1))
+        ),
         "linear_float_int8": {
             "accuracy_delta_int8_minus_float": float(
                 metrics["linear_softmax_int8"]["accuracy"]
@@ -260,8 +305,8 @@ def evaluate_linear_softmax(
         },
         "by_concentration": concentration_rows,
         "model_files": {
-            "linear_float32_tflite": tflite_details(float_path),
-            "linear_int8_tflite": tflite_details(int8_path),
+            "linear_float32_tflite": float_details,
+            "linear_int8_tflite": int8_details,
         },
     }
     (reports_dir / "linear_softmax_evaluation_metrics.json").write_text(
@@ -286,7 +331,8 @@ def verify_linear_artifacts(
     if missing:
         raise FileNotFoundError(f"Missing linear artifacts: {missing}")
     int8 = tflite_details(paths[-1])
-    unknown = sorted(set(int8["operators"]) - NPU_REFERENCE_OPERATORS)
+    validate_linear_tflite(tflite_details(paths[1]), "float32")
+    validate_linear_tflite(int8, "int8")
     result = {
         "files": [
             {
@@ -297,12 +343,9 @@ def verify_linear_artifacts(
             for path in paths
         ],
         "checks": {
-            "trained_model_is_separate_from_logistic_baseline": True,
-            "static_batch_one": int8["input"]["shape_signature"]
-            == [1, 1, 512, 1],
+            "input_shape": int8["input"]["shape_signature"],
+            "output_shape": int8["output"]["shape_signature"],
             "int8_input_and_output": int8["fully_integer_io"],
-            "only_reference_supported_operator_types": not unknown,
-            "unrecognized_operator_types": unknown,
             "operators": int8["operators"],
         },
         "compiler_note": (
@@ -355,27 +398,35 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("train", "quantize", "evaluate", "export-samples", "verify", "predict", "all"),
+        choices=(
+            "train", "quantize", "evaluate", "export-samples", "export-header",
+            "verify", "predict", "all",
+        ),
     )
     parser.add_argument("--project-config", default=DEFAULT_PROJECT_CONFIG)
     parser.add_argument("--experiment-config", default=DEFAULT_EXPERIMENT_CONFIG)
+    parser.add_argument("--model-dir", help="Root directory for models, reports and samples")
     parser.add_argument("--input-csv")
     parser.add_argument("--preprocessed", action="store_true")
     args = parser.parse_args(argv)
-    project_config = load_config(args.project_config)
+    project_config = load_config(args.project_config, model_dir=args.model_dir)
     experiment = load_experiment_config(args.experiment_config)
 
     if args.command in ("train", "all"):
-        print(json.dumps(train_linear_softmax(project_config, experiment), indent=2))
+        training = train_linear_softmax(project_config, experiment)
+        print(json.dumps({k: v for k, v in training.items() if k != "history"}, indent=2))
     if args.command in ("quantize", "all"):
         print(json.dumps(quantize_linear_softmax(project_config, experiment), indent=2))
     if args.command in ("evaluate", "all"):
         print(json.dumps(evaluate_linear_softmax(project_config, experiment), indent=2))
-    if args.command in ("export-samples", "all"):
+    if args.command in ("export-samples", "export-header", "all"):
         model_path = (
             project_path(project_config, project_config["paths"]["models_dir"])
             / f"{MODEL_STEM}_int8.tflite"
         )
+        if args.command == "export-header":
+            print(export_model_header(project_config, tflite_details(model_path)))
+            return 0
         samples_dir = (
             project_path(project_config, project_config["paths"]["samples_dir"])
             / "linear_softmax"
@@ -392,7 +443,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(verify_linear_artifacts(project_config, experiment), indent=2))
     if args.command == "predict":
         if not args.input_csv:
-            parser.error("predict requires --input-csv")
+            processed = project_path(project_config, project_config["paths"]["processed_dir"])
+            args.input_csv = processed / "prediction.csv"
+            args.preprocessed = True
         print(
             json.dumps(
                 predict_csv(project_config, args.input_csv, args.preprocessed), indent=2

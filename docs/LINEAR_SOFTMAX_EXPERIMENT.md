@@ -63,16 +63,14 @@ laboratories, matrices, interferents, unknown substances or field samples.
 - standalone INT8 input scale `0.0044782520`, zero point `-96`;
 - output scale `0.00390625`, zero point `-128`.
 
-The operator inventory is intentionally simple. Final Neural-ART mapping still
-requires a separate STEdgeAI compiler report and is outside this PC-only
-training/evaluation commit.
+Use `make analyze` to inspect Neural-ART mapping with the local ST Edge AI
+Core compiler. The [board workflow](../README.md#run-and-measure-on-a-board)
+uses the same INT8 model and the real held-out inputs.
 
 ## Commands
 
-Standalone experiment:
-
 ```bash
-PYTHONPATH=src python -m raman_stm32.linear_softmax_experiment all
-PYTHONPATH=src python -m raman_stm32.linear_softmax_experiment predict \
-  --input-csv data/processed/prediction.csv --preprocessed
+make all MODEL_DIR=artifacts/local
+make verify MODEL_DIR=artifacts/local
+make predict MODEL_DIR=artifacts/local
 ```

@@ -29,13 +29,11 @@ CLASS_NAMES = ("TEP", "DIMP", "DMMP")
 EXPECTED_CLASSES = ("TEP", "TEP", "DIMP", "DIMP", "DMMP", "DMMP")
 ISPU_DEVICE = "imu_22"
 EXPECTED_ISPU_CLOCK_MHZ = 10
-MODEL_PATH = (
-    ROOT
-    / "artifacts/model_zoo/linear_softmax/quantization/quantized_models/quantized_model.tflite"
-)
+MODEL_DIR = Path(os.environ.get("MODEL_DIR", ROOT / "artifacts")).resolve()
+MODEL_PATH = MODEL_DIR / "models/raman_linear_softmax_int8.tflite"
 PREDICTION_PATH = ROOT / "data/processed/prediction.csv"
 GROUND_TRUTH_PATH = ROOT / "data/processed/prediction_ground_truth.csv"
-OUTPUT_ROOT = ROOT / "artifacts/model_zoo/linear_softmax/prediction_st_ispu"
+OUTPUT_ROOT = MODEL_DIR / "prediction_st_ispu"
 VALIDATION_DATA_PATH = OUTPUT_ROOT / "validation_data.npz"
 MANIFEST_PATH = OUTPUT_ROOT / "manifest.json"
 REFERENCE_PATH = OUTPUT_ROOT / "tflite_reference.json"
@@ -172,7 +170,7 @@ def _print_prediction_summary(payload: dict) -> None:
 def prepare_validation() -> dict:
     if not MODEL_PATH.is_file():
         raise FileNotFoundError(
-            f"Missing {MODEL_PATH}; complete Model Zoo quantization first"
+            f"Missing {MODEL_PATH}. Run `make train` first."
         )
     inputs, outputs, labels = build_validation_arrays()
     details = tflite_details(MODEL_PATH)

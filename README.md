@@ -1,5 +1,18 @@
 # Tiny AI for Raman classification on STM32
 
+Train, quantize and evaluate a Linear Softmax classifier locally. The
+[Makefile](Makefile) follows the service layout of ST's
+[air-written letter recognition example](https://github.com/STMicroelectronics/st-mems-ispu/tree/master/model_zoo/air_written_letter_recognition).
+The local model takes 512 Raman intensities per sample. Hardware checks
+support STM32N6570-DK and the LSM6DSO16IS ISPU. It needs one Python environment and GNU Make. The optional
+hardware steps call ST Edge AI Core on your machine. No service checkout,
+account credentials, remote benchmark or model upload is part of the workflow.
+
+This is a closed-set feasibility study on one small dataset. The classifier
+always chooses TEP, DIMP or DMMP. It cannot recognize unknown substances or
+estimate concentration. It is not a validated chemical-agent detector and
+must not be used for operational, medical, environmental or safety decisions.
+
 ## Chemical simulants used in this study
 
 TEP, DIMP, and DMMP are organophosphorus compounds commonly used as
@@ -34,24 +47,120 @@ and study protective materials under safer laboratory conditions [2].
    gas chromatographs, ion-mobility spectrometers, and other spectrometers,
    without exposing operators to real nerve agents [2].
 
-This repository reproduces the complete Linear Softmax neural-network workflow
-for classifying Raman spectra of TEP, DIMP, and DMMP:
+## Quick start
 
-1. build a leakage-safe dataset;
-2. train, export, and test the network locally;
-3. train, quantize, and test the same network with STM32 AI Model Zoo Services;
-4. benchmark its full-INT8 deployment model on STM32N6, STM32U5, STM32F4,
-   and the LSM6DSO16IS sensor ISPU;
-5. run the same six held-out Raman spectra on a physical STM32N6570-DK and
-   LSM6DSO16IS ISPU.
+Run commands from the repository root in a POSIX shell. Use Python 3.12
+(tested with 3.12.9) and the [pinned packages](requirements.txt).
 
-The network is `Flatten(512) -> Dense(3, softmax)`, trained from random Glorot
-weights with Adam.
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+make test
+```
 
-## Expected results
+Make uses the sources in `src/`. For the standalone Python entry points,
+also run `python -m pip install -e . --no-deps`. Set `PYTHON=/path/to/python`
+on any Make invocation to select a different interpreter.
 
-The untouched test split contains 332 spectra at the held-out 6% and 75%
-concentrations.
+### Try a bundled model
+
+The [reference models](artifacts/models/) include Keras FP32, TFLite FP32
+and TFLite INT8. To classify your own file with INT8, supply a headerless CSV
+with exactly 512 raw intensities per row in the [dataset axis order](docs/DATASET.md).
+No training data or ST tools are required for this command.
+
+```sh
+make predict INPUT_CSV=path/to/spectra.csv
+```
+
+For inputs that have already received the same SNV normalization, clipping
+and scaling, add `PREPROCESSED=1`. The output gives the predicted class and
+three dequantized scores for each row.
+
+### Prepare the reference dataset
+
+Download version 1 from [Mendeley Data](https://data.mendeley.com/datasets/jtk7rv77td/1).
+The CC BY-NC 4.0 workbooks are excluded from Git. Place the three experimental
+files under the repository root as shown below. The simulation workbook is
+ignored.
+
+```text
+Raw Raman spectral datasets of TEP, DIMP, and DMMP/
+├── TEP_raw_Raman_spectra.xlsx
+├── DIMP_raw_Raman_spectra.xlsx
+└── DMMP_raw_Raman_spectra.xlsx
+```
+
+```sh
+make prepare
+make validate_host
+make verify
+make predict
+```
+
+`prepare` groups all spectra at a given concentration together across
+compounds. With seed `20260805` the split has 1,445 training, 346 validation
+and 332 test spectra. The test concentrations are 6% and 75%. Each spectrum
+is centered and divided by its population standard deviation, clipped to
+±8 and divided by 8. See the [dataset audit](docs/DATASET.md) for details.
+Without `INPUT_CSV`, `predict` uses six preprocessed examples from the test set.
+
+### Train from scratch
+
+```sh
+make all MODEL_DIR=artifacts/local
+make verify MODEL_DIR=artifacts/local
+```
+
+`MODEL_DIR` is the run directory. Its default is `artifacts`, which contains
+the bundled models. Use a separate directory as above to preserve them.
+Pass the same directory to subsequent commands. The processed dataset is
+shared in `data/processed/`. The [project config](configs/project/pipeline.yaml)
+sets data paths and preprocessing. To change the training parameters, copy
+the [experiment YAML](configs/project/linear_softmax_experiment.yaml) and
+pass `USER_CONFIG=path/to/experiment.yaml`.
+
+| Make target | Local operation |
+| --- | --- |
+| `prepare` | Read the workbooks and write the splits, metadata, axis and dataset report. |
+| `train` | Prepare, train from random Glorot weights, export FP32, calibrate INT8 on training data and export board inputs. |
+| `validate_host` | Evaluate all three models on the held-out spectra with Keras and TFLite. |
+| `export_samples` | Rebuild the ST validation archive and six board samples from a prepared dataset and INT8 model. |
+| `export_header` | Generate `models/raman_model.h` from the INT8 tensor parameters and preprocessing config. |
+| `all` | Run the complete local training, evaluation and export workflow and record model hashes. |
+| `verify` | Recompute predictions, check the reference split and metrics, and compare the ST archive with the test set if present. |
+| `test` | Run the test suite. A C compiler enables the preprocessing parity test. |
+
+The network is `Flatten(512) → Dense(3, softmax)` with 1,539 trainable
+parameters. Adam optimizes the weights and early stopping monitors validation
+loss. Calibration uses 384 training spectra. The test set is excluded from
+training, model selection and calibration.
+
+## Reference results on the computer
+
+| Export | Correct | Accuracy | Macro F1 |
+| --- | ---: | ---: | ---: |
+| Keras FP32 | 331/332 | 99.70% | 99.70% |
+| TFLite FP32 | 331/332 | 99.70% | 99.70% |
+| TFLite INT8 | 331/332 | 99.70% | 99.70% |
+
+All three exports make the same class predictions. `make verify` checks the
+reference results strictly. Training on a different platform or with custom
+parameters may change them. Use `make validate_host` to measure a new run.
+The [experiment report](docs/LINEAR_SOFTMAX_EXPERIMENT.md) and
+[model card](docs/LINEAR_SOFTMAX_MODEL_CARD.md) describe the limitations.
+
+The run directory contains the following outputs.
+
+- `models/` holds the trained exports and generated C constants. The deployment
+  model is `raman_linear_softmax_int8.tflite` (3,424 bytes in the reference run).
+- `reports/linear_softmax_evaluation_metrics.json` includes the confusion
+  matrices, per-class and per-concentration results and prediction agreement.
+- `samples/linear_softmax/validation_data.npz` contains all 332 test inputs
+  as signed INT8 `x_test` in shape `[332,1,512,1]` and float32 one-hot
+  ground truth `y_test` in shape `[332,3]`, ordered TEP, DIMP, DMMP.
+  The six individual samples and `manifest.json` are for manual checks.
 
 ### Local model comparison
 
@@ -64,477 +173,139 @@ concentrations.
 All three models were trained and evaluated locally with the same deterministic,
 concentration-grouped split. The table reports the accuracy of each selected
 FP32 Keras checkpoint. CNN and TCN are included as model-selection experiments;
-the reproducible workflow below concerns the selected Linear Softmax model.
+the reproducible workflow here concerns the selected Linear Softmax model.
 Linear Softmax was selected because it achieved the highest test accuracy while
 using approximately one seventh of the parameters of either convolutional
 alternative. In this experiment, the added CNN and TCN complexity did not
 improve generalization to the two held-out concentrations.
 
-#### Optional TFLite graph inspection with Netron
+### Optional TFLite graph inspection
 
-After completing section 6, the selected INT8 deployment model can optionally
-be inspected with [Netron](https://github.com/lutzroeder/netron). This is not
-required to reproduce or verify the results. Install the pinned viewer in the
-`raman-local` environment:
+Use [Netron](https://github.com/lutzroeder/netron) to inspect the local
+INT8 export. The expected graph has signed INT8 input and output, static
+input shape `[1,1,512,1]`, and the operators `RESHAPE`, `FULLY_CONNECTED`
+and `SOFTMAX`.
 
-```bash
-conda activate raman-local
+```sh
 python -m pip install netron==9.1.8
+netron artifacts/local/models/raman_linear_softmax_int8.tflite
 ```
 
-On macOS/Linux, open the model with:
+## Local ST Edge AI Core and STM32N6570-DK
 
-```bash
-netron "$RAMAN_PROJECT_ROOT/artifacts/model_zoo/linear_softmax/quantization/quantized_models/quantized_model.tflite"
+The commands below follow the [ST Edge AI Core 4.1 CLI](https://dev.st.com/edge-ai-docs/st-edge-ai-core/4.1.0/en/docs/user-manual/core-cli.html).
+Install [ST Edge AI Core](https://www.st.com/en/development-tools/stedgeai-core.html)
+with the STM32 MCU and Neural-ART components. Put `stedgeai` on PATH or set
+`STEDGEAI=/absolute/path/to/stedgeai`. The commands below use the run trained
+above. For the bundled model, set `MODEL_DIR=artifacts` instead and run
+`make prepare` and `make export_samples` before validation.
+
+```sh
+export MODEL_DIR=artifacts/local
+make validate_host_c
+make analyze
+make generate
 ```
 
-On Windows Anaconda Prompt, use:
+- `validate_host_c` compares the ST CPU implementation with TFLite on the
+  computer. The [Neural-ART compiler produces code for the physical NPU](https://dev.st.com/edge-ai-docs/general/latest/en/docs/tutorials/how-to-validate-neural-networks-on-stm32n6.html).
+- `analyze` produces the STM32N6 Neural-ART analysis in `analysis/`. Use the
+  compiler report to check memory estimates and hardware mapping.
+- `generate` places the generated network and memory initializers under
+  `application/st_ai_output/` in the run directory. It also copies
+  [raman_preprocess.h](application/raman_preprocess.h) and the matching
+  `raman_model.h` into that run's `application/` for custom firmware.
+  `raman_preprocess(raw, input)` accepts 512 raw floats and writes 512 signed
+  bytes. Check its return value before inference. The ST validation firmware
+  receives preprocessed inputs directly.
 
-```bat
-netron "%RAMAN_PROJECT_ROOT%/artifacts/model_zoo/linear_softmax/quantization/quantized_models/quantized_model.tflite"
+### Run and measure on a board
+
+Follow the [STM32N6 validation project and loader instructions](https://dev.st.com/edge-ai-docs/st-edge-ai-core/4.1.0/en/docs/user-manual/core-neural-art-getting-started.html)
+to configure the build tools, ST-LINK and STM32CubeProgrammer, connect the
+STM32N6570-DK and select development boot mode. Set `STEDGEAI_CORE_DIR` to
+the absolute installation directory, or `N6_LOADER` to the absolute path of
+the supplied `n6_loader.py`.
+
+**`make run` programs the connected board**, including the model weights.
+It regenerates the network and starts the bundled N6-DK validation firmware.
+If matching firmware is already running, go straight to `validate_target`.
+
+```sh
+make run
+make validate_target DESC=serial:921600
+make verify_target
 ```
 
-The graph must show signed INT8 input/output, static input shape
-`[1, 1, 512, 1]`, and the `RESHAPE`, `FULLY_CONNECTED`, and `SOFTMAX`
-operators.
+The optional `verify_target` step reads the generated `network_val_io.npz`,
+checks the order of the board inputs and compares the six reference rows
+with their TFLite predictions. The expected classes are TEP, TEP, DIMP,
+DIMP, DMMP, DMMP. The maximum score difference is 32 INT8 steps (0.125).
+Regenerate older sample manifests with `make export_samples` before validation.
 
-After closing Netron, reactivate `st-zoo-411` before continuing with section 7:
+Use a specific serial descriptor such as `DESC=serial:COM7:921600` if needed.
+Both ST validation commands supply the [labeled NPZ with `-vi`](https://dev.st.com/edge-ai-docs/st-edge-ai-core/4.1.0/en/docs/user-manual/core-evaluation-report.html).
+Their reports go to `validate_host_c/` and `validate_target/` within the run
+directory. Compare classification accuracy against ground truth and X-cross
+agreement against TFLite separately. Only the physical run can establish
+on-board timing and cycles. The Python tests check CLI arguments using test
+doubles and do not program a board.
 
-```bash
-conda activate st-zoo-411
+### Additional STM32 boards
+
+For B-U585I-IOT02A and NUCLEO-F401RE, use the local STM32 CPU backend with
+the same exported model and validation archive. Select `stm32u5` or `stm32f4`
+and a serial descriptor matching the board's validation firmware. The target
+command requires matching firmware already running on that board.
+
+```sh
+family=stm32u5
+model="$MODEL_DIR/models/raman_linear_softmax_int8.tflite"
+stedgeai analyze --target "$family" -m "$model" -o "$MODEL_DIR/analysis_$family"
+stedgeai validate --target "$family" --mode target -d serial:115200 -m "$model" --classifier -vi "$MODEL_DIR/samples/linear_softmax/validation_data.npz" -o "$MODEL_DIR/validate_$family"
 ```
 
-### Selected-model representations
-
-| Workflow | Model | Accuracy | Macro F1 |
-|---|---|---:|---:|
-| Local | Keras FP32 | 99.70% | 99.70% |
-| Local | TFLite FP32 | 99.70% | 99.70% |
-| Local | TFLite INT8 | 99.70% | 99.70% |
-| Model Zoo | Keras FP32 | 100.00% | 100.00% |
-| Model Zoo | TFLite INT8 | 100.00% | 100.00% |
-
-The two local FP32 rows are intentional: Keras tests the trained network, while
-TFLite FP32 confirms that exporting it does not change its predictions. The
-INT8 row then measures the effect of deployment quantization.
-
-The same Model Zoo INT8 file produced these reference Developer Cloud
-observations:
-
-| Family | Developer Cloud board | Time | Cycles | RAM | Flash |
-|---|---|---:|---:|---:|---:|
-| STM32N6 | `STM32N6570-DK` | 0.02 ms | 0.017 M | 0.53 KiB | 24.35 KiB |
-| STM32U5 | `B-U585I-IOT02A` | 0.06 ms | 0.01 M | 2.03 KiB | 7.94 KiB |
-| STM32F4 | `NUCLEO-F401RE` | 0.11 ms | 0.009 M | 2.03 KiB | 7.92 KiB |
-| ST ISPU | `LSM6DSO16IS` | 11.07 ms | 0.056 M | 1.54 KiB | 1.51 KiB |
-
-N6 is fastest, but this 1,539-parameter network is small enough for all four
-targets. The ISPU result establishes model compatibility and execution cost on
-the sensor processing core; it does not mean that the inertial sensor itself
-acquires Raman spectra. Developer Cloud measures hardware performance, while
-the 100% classification accuracy is calculated separately on the Raman test
-split. Physical N6 prediction then checks the deployed code with two held-out
-spectra per class and must match all six host predictions.
-Benchmark time, cycles, RAM, and Flash are observations rather than
-reproducibility acceptance limits: they can change with target clock settings,
-ST Edge AI Core/backend versions, compiler versions, and board configuration.
-
-## 1. Clone and select the project root
-
-Commands are run from the repository root. All commands below are one-line
-commands valid in macOS/Linux terminals and Windows Anaconda Prompt unless a
-platform is explicitly named.
-
-```bash
-git clone https://github.com/andreaspagnolo/tiny_ai_for_chemical_dangerous_weapon_gas_classification.git
-cd tiny_ai_for_chemical_dangerous_weapon_gas_classification
-```
-
-On macOS/Linux:
-
-```bash
-export RAMAN_PROJECT_ROOT="$(pwd)"
-```
-
-On Windows Anaconda Prompt:
-
-```bat
-set "RAMAN_PROJECT_ROOT=%cd%"
-```
-
-Set this variable again after opening a new terminal.
-
-## 2. Download the dataset
-
-Download version 1 from the
-[Mendeley Data record](https://data.mendeley.com/datasets/jtk7rv77td/1) and put
-the three experimental workbooks at these exact paths:
-
-```text
-Raw Raman spectral datasets of TEP, DIMP, and DMMP/
-├── TEP_raw_Raman_spectra.xlsx
-├── DIMP_raw_Raman_spectra.xlsx
-└── DMMP_raw_Raman_spectra.xlsx
-```
-
-Do not add `Linear_simulated_dataset.xlsx`. The source data is not
-redistributed and remains under its Mendeley CC BY-NC 4.0 licence.
-
-## 3. Reproduce the local 99.70% result
-
-Python 3.12.9 and every Python dependency are pinned.
-
-```bash
-conda create -n raman-local python=3.12.9 -y
-conda activate raman-local
-python -m pip install -r requirements.txt
-python -m pip install -e . --no-deps
-raman-stm32 inspect
-raman-stm32 prepare
-raman-linear-softmax all
-```
-
-`prepare` creates 1,445 training, 346 validation, and 332 test rows using seed
-`20260805`. Concentrations are globally grouped so none can occur in more than
-one split. `all` trains from scratch, exports FP32 and full-INT8 TFLite files,
-and evaluates all three local representations.
-
-## 4. Activate ST Edge AI Developer Cloud
-
-1. Open [ST Edge AI Developer Cloud](https://stedgeai-dc.st.com/), select
-   **START NOW**, and sign in with a myST account or create one.
-2. Complete the account verification and first-access setup.
-3. Sign in through the browser and accept the ST terms and conditions before
-   running a benchmark.
-
-ST's official [Developer Cloud getting-started guide](https://wiki.st.com/stm32mcu/wiki/AI%3AGetting_started_with_ST_Edge_AI_Developer_Cloud)
-illustrates the account creation and login flow.
-
-The third step is mandatory even if command-line authentication succeeds;
-without it the service can return HTTP 502/503 errors. Benchmark commands ask
-for myST credentials interactively. Do not put credentials or tokens in this
-repository, YAML files, environment variables, or shell commands. Only the
-TFLite model is uploaded; the Raman dataset is not.
-
-## 5. Install the pinned Model Zoo environment
-
-Leave the local environment first, then create the separate ST environment:
-
-```bash
-conda deactivate
-conda create -n st-zoo-411 python=3.12.9 -y
-conda activate st-zoo-411
-python scripts/install_model_zoo_overlay.py --model-zoo-dir ../stm32ai-modelzoo-services --clone
-python -m pip install -r ../stm32ai-modelzoo-services/requirements.txt
-```
-
-The installer fetches STM32 AI Model Zoo Services `v4.1.1` at exact commit
-`0f6210ed5156126b782e1c43249063a477484b20` and applies the project overlay.
-The official service itself is not copied into this repository because it
-provides the Developer Cloud client and board support; all project-specific
-model code, configurations, compatibility fixes, and commands are included
-here. The overlay also fixes the v4.1.1 Windows path/MLflow issues, removes the
-unsupported MCU optimization option for ISPU benchmarks, and prevents an
-unrelated global ClearML configuration from uploading project artifacts.
-
-## 6. Reproduce the Model Zoo 100% result
-
-Keep `st-zoo-411` active and enter the official service directory:
-
-```bash
-cd ../stm32ai-modelzoo-services/arc_fault_detection
-```
-
-The following four commands respectively train a new Keras checkpoint, test
-the FP32 model, convert it to full INT8, and test the INT8 model.
-
-On macOS/Linux:
-
-```bash
-# Training
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_training_config.yaml
-
-# FP32 model evaluation
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_evaluation_float_config.yaml
-
-# Full-INT8 quantization
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_quantization_config.yaml
-
-# INT8 model evaluation
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_evaluation_int8_config.yaml
-```
-
-On Windows Anaconda Prompt:
-
-```bat
-REM Training
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_training_config.yaml
-
-REM FP32 model evaluation
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_evaluation_float_config.yaml
-
-REM Full-INT8 quantization
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_quantization_config.yaml
-
-REM INT8 model evaluation
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_evaluation_int8_config.yaml
-```
-
-The deployment file is written under the project root at:
-
-```text
-artifacts/model_zoo/linear_softmax/quantization/quantized_models/quantized_model.tflite
-```
-
-It has signed INT8 input/output, static input shape `[1, 1, 512, 1]`, and only
-`RESHAPE`, `FULLY_CONNECTED`, and `SOFTMAX` operators.
-
-## 7. Reproduce the four Developer Cloud benchmarks
-
-After completing the browser activation in section 4, run the four benchmarks.
-
-On macOS/Linux:
-
-```bash
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_stm32n6_config.yaml
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_stm32u5_config.yaml
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_stm32f4_config.yaml
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_st_ispu_config.yaml
-```
-
-On Windows Anaconda Prompt:
-
-```bat
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_stm32n6_config.yaml
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_stm32u5_config.yaml
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_stm32f4_config.yaml
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_benchmarking_st_ispu_config.yaml
-```
-
-Enter the myST credentials only when prompted. These commands benchmark the same
-INT8 model on N6, U5, F4, and the LSM6DSO16IS ISPU and store each log under
-`artifacts/model_zoo/linear_softmax/benchmarking_<family>/stm32ai_main.log`.
-For the ISPU run, the overlay automatically removes the unsupported
-`optimization` field after Model Zoo has parsed the configuration; no manual
-edit of `stm32ai_main.py` is required. The reference runs used Developer Cloud
-platform 4.0.1 and STM32 backend 12.0.1 on 6, 10, and 12 August 2026.
-The final verifier reads and reports the values produced by these commands but
-does not require them to equal the reference table; reproducibility is judged
-from the classification results.
-
-## 8. Run prediction on a physical STM32N6
-
-This step requires an `STM32N6570-DK`; it cannot run through Developer Cloud.
-The [ST Edge AI Core 4.0 modular installer](https://stedgeai-dc.st.com/assets/embedded-docs/modular_installer.html)
-supports Windows, Linux, macOS Intel, and macOS Apple Silicon. Install its
-STM32 MCU and ST Neural-ART components plus STM32CubeIDE,
-connect the board through its ST-LINK USB port in development mode, and complete
-the one-time N6 loader toolchain configuration from ST's
-[STM32N6 setup guide](https://stedgeai-dc.st.com/assets/embedded-docs/stneuralart_getting_started.html).
-
-In the same terminal and Model Zoo directory used above, first run the host
-reference.
-
-On macOS/Linux:
-
-```bash
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_prediction_host_config.yaml
-```
-
-On Windows Anaconda Prompt:
-
-```bat
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_prediction_host_config.yaml
-```
-
-Then set the Core executable path for the current platform. These commands
-assume the displayed installation root; change only that root if a different
-one was selected in the ST installer.
-
-On Windows Anaconda Prompt:
-
-```bat
-set "STEDGEAI_PATH=C:/ST/STEdgeAI/4.0/Utilities/windows/stedgeai.exe"
-```
-
-On Linux:
-
-```bash
-export STEDGEAI_PATH="$HOME/ST/STEdgeAI/4.0/Utilities/linux/stedgeai"
-```
-
-On macOS Apple Silicon:
-
-```bash
-export STEDGEAI_PATH="/Applications/ST/STEdgeAI/4.0/Utilities/macarm/stedgeai"
-```
-
-On macOS Intel:
-
-```bash
-export STEDGEAI_PATH="/Applications/ST/STEdgeAI/4.0/Utilities/mac/stedgeai"
-```
-
-Run the physical-board prediction after setting `STEDGEAI_PATH`.
-
-On macOS/Linux:
-
-```bash
-python stm32ai_main.py --config-path "$RAMAN_PROJECT_ROOT/configs/stm32_model_zoo" --config-name linear_softmax_prediction_stm32n6_config.yaml
-```
-
-On Windows Anaconda Prompt:
-
-```bat
-python stm32ai_main.py --config-path "%RAMAN_PROJECT_ROOT%/configs/stm32_model_zoo" --config-name linear_softmax_prediction_stm32n6_config.yaml
-```
-
-The physical-board command generates the N6 code, builds and flashes ST's
-validation firmware, and sends the same six preprocessed spectra to the board
-over the 921600-baud serial link. The expected classes, in order, are `TEP`,
-`TEP`, `DIMP`, `DIMP`, `DMMP`, and `DMMP`. Both prediction commands display
-ground truth, prediction, and correctness for every sample, followed by the
-expected summary:
-
-```text
-[INFO] : Prediction accuracy against ground truth: 6/6 (100.00%)
-```
-
-## 9. Validate prediction on a physical LSM6DSO16IS
-
-This validation injects the same six already-preprocessed spectra into the
-ISPU. The Nucleo is only the communication bridge between the PC and the
-LSM6DSO16IS; the neural-network inference runs on the sensor's ISPU. This does
-not make the inertial sensor a Raman acquisition device.
-
-Install ST Edge AI Core 4.0, the
-[ISPU Toolchain](https://www.st.com/en/development-tools/ispu-toolchain.html)
-1.5.0 or newer, GNU Make, and
-[STM32CubeProgrammer](https://www.st.com/en/development-tools/stm32cubeprog.html).
-The ISPU Toolchain `bin` directory must contain `stred-gcc`. ST documents the
-same physical validation flow in its
-[on-target ISPU guide](https://stm32ai-cs.st.com/assets/embedded-docs/ispu_on_target_validation.html).
-
-### Prepare and validate without the physical sensor
-
-Return to the project root, activate `raman-local`, and create the deterministic
-NPZ containing the six inputs and their one-hot ground truth:
-
-```bash
-cd ../../tiny_ai_for_chemical_dangerous_weapon_gas_classification
-conda deactivate
-conda activate raman-local
+## Validate a physical LSM6DSO16IS
+
+The ISPU runs inference on six preprocessed spectra supplied by the PC.
+The Nucleo bridges the PC and the sensor. Raman acquisition is external.
+Use the same exported `MODEL_DIR` throughout. The scripts default to
+`artifacts` when the variable is unset.
+
+Run `make prepare` to create the sample CSV and its ground truth. Install
+the Python entry points with `python -m pip install -e . --no-deps` for direct
+script use. The following commands correspond to `make ispu_prepare` and
+`make ispu_host`. The latter requires the ST Edge AI Core ISPU component
+on PATH or an absolute `STEDGEAI_PATH`.
+
+```sh
 python scripts/ispu_validation.py prepare
-```
-
-Set `STEDGEAI_PATH` as shown in section 8 and validate the generated ISPU C
-implementation on the PC:
-
-```bash
 python scripts/ispu_validation.py host
 ```
 
-This step must report `ISPU host accuracy against ground truth: 6/6 (100.00%)`.
-It can be completed without the Nucleo or sensor.
+Physical validation also requires the [ISPU Toolchain](https://www.st.com/en/development-tools/ispu-toolchain.html)
+1.5.0 or newer with `stred-gcc`, GNU Make and
+[STM32CubeProgrammer](https://www.st.com/en/development-tools/stm32cubeprog.html).
+Set `ISPU_TOOLCHAIN_BIN` and `STM32_PROGRAMMER_CLI` if needed. Follow the
+[bridge firmware instructions](https://github.com/STMicroelectronics/st-mems-ispu/blob/03149889edc95f0a94177be127b8cb64f7d1716a/host_firmware/nucleo_ispu_stedgeai_validate/README.md)
+for the expansion board and jumper positions.
 
-### Flash once and validate on Danilo's physical sensor
+**The flash command programs the connected Nucleo.** For the U575ZI-Q,
+use `--board nucleo-u575zi-q`. Skip flashing if the bridge is already installed.
 
-Clone the exact revision of ST's ISPU support repository next to this project:
-
-```bash
+```sh
 git clone https://github.com/STMicroelectronics/st-mems-ispu.git ../st-mems-ispu
 git -C ../st-mems-ispu checkout 03149889edc95f0a94177be127b8cb64f7d1716a
-```
-
-On Windows Anaconda Prompt, set the three installed tool locations:
-
-```bat
-set "STEDGEAI_PATH=C:/ST/STEdgeAI_4.0/4.0/Utilities/windows/stedgeai.exe"
-set "ISPU_TOOLCHAIN_BIN=C:/ST/ISPU-Toolchain/bin"
-set "STM32_PROGRAMMER_CLI=C:/Program Files/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI.exe"
-```
-
-On Linux or macOS, keep `STEDGEAI_PATH` from section 8 and expose the two
-installed command directories (replace only their installation roots):
-
-```bash
-export ISPU_TOOLCHAIN_BIN="/path/to/ISPU-Toolchain/bin"
-export STM32_PROGRAMMER_CLI="/path/to/STM32CubeProgrammer/bin/STM32_Programmer_CLI"
-```
-
-Connect a `NUCLEO-F401RE` or `NUCLEO-U575ZI-Q` through ST-LINK. The simplest
-sensor expansion for this exact test is the `X-NUCLEO-IKS4A1`, which contains
-the LSM6DSO16IS; ST's pinned
-[bridge-firmware instructions](https://github.com/STMicroelectronics/st-mems-ispu/blob/03149889edc95f0a94177be127b8cb64f7d1716a/host_firmware/nucleo_ispu_stedgeai_validate/README.md)
-list the other supported expansion/adapter combinations and required jumper
-positions. For `NUCLEO-F401RE`, flash ST's prebuilt validation bridge once and
-run the physical validation:
-
-```bash
 python scripts/ispu_validation.py flash --board nucleo-f401re --ispu-repository ../st-mems-ispu
 python scripts/ispu_validation.py target --clock-mhz 10 --ispu-repository ../st-mems-ispu
 python scripts/ispu_validation.py verify
 ```
 
-For `NUCLEO-U575ZI-Q`, replace only the flash command:
-
-```bash
-python scripts/ispu_validation.py flash --board nucleo-u575zi-q --ispu-repository ../st-mems-ispu
-```
-
-ST's validation template defaults to a 5 MHz ISPU clock. The target command
-above copies the pinned template, changes `ispu_clock` to 10 MHz, generates and
-builds the application, and passes its configuration explicitly to
-`stedgeai validate`. This removes the clock ambiguity from the comparison
-between the previous 23.994 ms physical observation and the 11.07 ms Developer
-Cloud reference. I/O conversion, toolchain, firmware, and backend versions can
-still affect the exact duration. The measured value is reported from the real
-log, not used as a pass/fail limit.
-
-The required physical result is six correct predictions matching both the host
-and ground truth. The verifier also prints the actual maximum score difference
-and duration. After the run, return the complete
-`artifacts/model_zoo/linear_softmax/prediction_st_ispu` directory. It contains
-the bridge, generation, build, and validation logs, generated configuration,
-NPZ outputs, hashes, and normalized prediction JSON needed for independent
-checking.
-
-## 10. Final result check
-
-After every previous command, including physical N6 and ISPU prediction,
-completes, run this single final check. Without either physical result this
-check intentionally fails because the complete reproduction is not finished.
-
-```bash
-conda deactivate
-conda activate raman-local
-python scripts/verify_reproduction.py
-```
-
-It recalculates both Model Zoo accuracies, checks all local results, validates
-the INT8 tensor/operator contract, and confirms that all four Developer Cloud
-benchmarks completed on the requested targets. Performance values are parsed
-and reported from the logs but are not compared with fixed reference values. A
-successful reproduction prints the measured values in this form:
-
-```text
-Reproduction verified successfully
-Local Linear Softmax: accuracy 99.70%, macro F1 99.70%
-Model Zoo Linear Softmax: FP32/INT8 accuracy 100.00%, macro F1 100.00%
-Developer Cloud benchmark observations (parsed from logs; not pass/fail limits):
-  <board>: <measured time>, <measured cycles>, <measured RAM>, <measured Flash>
-Physical STM32N6: 6/6 predictions match host; maximum score delta <measured value> (limit 0.12500000)
-Physical LSM6DSO16IS: 6/6 predictions match host and ground truth; maximum score delta <measured value>; observed duration at 10 MHz: <measured value>
-```
-
-TensorFlow floating-point details can vary across operating systems and CPU
-implementations. If predictions or reported values differ, this check fails
-instead of accepting an approximate reproduction. The physical score delta may
-vary, but the check requires exact class agreement and no more than 32 INT8
-output steps (`0.125`).
-For ISPU, class agreement and 6/6 ground-truth accuracy are mandatory; its
-host/target score delta and 10 MHz duration are reported as diagnostics, not
-fixed performance limits.
+The last two commands correspond to `make ispu_target` and `make ispu_verify`.
+The verifier requires six correct results matching host and ground truth
+at 10 MHz. It reports the measured duration and score difference. The logs,
+hashes, predictions and generated configuration reside in `prediction_st_ispu/`
+under the run directory.
 
 ## References
 
@@ -546,9 +317,9 @@ fixed performance limits.
 
 ## Licence
 
-Except where otherwise stated, original material in this repository is
+Except where otherwise stated, the original material in this repository is
 licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
-International License. Third-party software, datasets, and trademarks retain
-their respective licences. See [LICENSE.md](LICENSE.md).
+International License. Third-party software, models, datasets, and trademarks
+retain their respective licences. See [LICENSE.md](LICENSE.md).
 
 Copyright © 2026 Andrea Spagnolo, Danilo Pau, and STMicroelectronics S.r.l.

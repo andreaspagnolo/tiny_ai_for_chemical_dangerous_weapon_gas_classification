@@ -17,6 +17,13 @@ from .data import load_prepared, snv_clip_scale
 from .modeling import tflite_details
 
 
+def quantize_int8(values: np.ndarray, scale: float, zero_point: int) -> np.ndarray:
+    """Use identical rounding and saturation for inference and board inputs."""
+    if not np.isfinite(scale) or scale <= 0 or not np.isfinite(values).all():
+        raise ValueError("INT8 conversion requires finite samples and a positive finite scale")
+    return np.clip(np.rint(values / scale + zero_point), -128, 127).astype(np.int8)
+
+
 def predict_tflite(model_path: str | Path, features: np.ndarray) -> np.ndarray:
     import tensorflow as tf
 
@@ -30,7 +37,7 @@ def predict_tflite(model_path: str | Path, features: np.ndarray) -> np.ndarray:
     for sample in features:
         batch = sample[np.newaxis, ...].astype(np.float32)
         if input_detail["dtype"] == np.int8:
-            batch = np.clip(np.rint(batch / in_scale + in_zero), -128, 127).astype(np.int8)
+            batch = quantize_int8(batch, in_scale, in_zero)
         interpreter.set_tensor(input_detail["index"], batch)
         interpreter.invoke()
         output = interpreter.get_tensor(output_detail["index"])

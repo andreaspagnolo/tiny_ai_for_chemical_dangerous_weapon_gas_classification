@@ -26,10 +26,9 @@ The standalone FP32 and INT8 models achieved 99.70% accuracy and 99.70% macro
 F1 on 332 spectra from the held-out 6% and 75% concentration groups.
 Quantization preserved all predictions.
 
-ST Edge AI Developer Cloud benchmarked the same generated INT8 model at 0.02
-ms on STM32N6570-DK, 0.06 ms on B-U585I-IOT02A, and 0.11 ms on
-NUCLEO-F401RE. These are performance benchmarks; accuracy was calculated
-separately on the held-out Raman test split.
+Hardware timing and memory use depend on the exact exported network, the
+toolchain and the target. Record these separately using the [local hardware
+workflow](../README.md#local-st-edge-ai-core-and-stm32n6570-dk).
 
 ## Limitations
 

@@ -202,7 +202,7 @@ def snv_clip_scale(
     return (normalized / clip_standard_deviations).astype(np.float32)
 
 
-def _save_model_zoo_csv(path: Path, features: np.ndarray, labels: np.ndarray | None) -> None:
+def _save_csv(path: Path, features: np.ndarray, labels: np.ndarray | None) -> None:
     flat = features.reshape(features.shape[0], -1)
     if labels is not None:
         flat = np.column_stack([flat, labels.astype(np.int32)])
@@ -239,7 +239,7 @@ def prepare_dataset(config: dict[str, Any]) -> dict[str, Any]:
         payload[f"sample_id_{split}"] = split_meta["sample_id"].to_numpy(dtype=str)
         payload[f"concentration_fraction_{split}"] = split_meta["concentration_fraction"].to_numpy(np.float32)
         payload[f"concentration_percent_{split}"] = split_meta["concentration_percent"].to_numpy(np.float32)
-        _save_model_zoo_csv(processed_dir / f"{split}.csv", x, y)
+        _save_csv(processed_dir / f"{split}.csv", x, y)
         split_summary[split] = {
             "samples": int(len(split_meta)),
             "concentrations_fraction": split_groups[split],
@@ -258,7 +258,7 @@ def prepare_dataset(config: dict[str, Any]) -> dict[str, Any]:
             )
             prediction_rows.append(int(indices[0]))
     prediction_rows = np.asarray(prediction_rows, dtype=np.int64)
-    _save_model_zoo_csv(processed_dir / "prediction.csv", payload["x_test"][prediction_rows], None)
+    _save_csv(processed_dir / "prediction.csv", payload["x_test"][prediction_rows], None)
     prediction_labels = payload["y_test"][prediction_rows]
     pd.Series(
         [CLASS_NAMES[int(label)] for label in prediction_labels],

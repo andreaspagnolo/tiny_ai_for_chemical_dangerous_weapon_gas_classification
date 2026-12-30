@@ -9,9 +9,25 @@ from typing import Any
 import numpy as np
 
 from .config import ensure_output_dirs, project_path
-from .constants import CLASS_NAMES
+from .constants import CLASS_NAMES, MODEL_INPUT_SHAPE
 from .data import load_prepared
+from .evaluation import predict_tflite, quantize_int8
 from .modeling import tflite_details
+
+
+def export_validation_data(
+    path: Path, features: np.ndarray, labels: np.ndarray, scale: float, zero_point: int
+) -> None:
+    """Write all held-out inputs and one-hot ground truth for stedgeai -vi."""
+    if not len(labels) or features.shape != (len(labels), *MODEL_INPUT_SHAPE):
+        raise ValueError("Expected one 512-point spectrum per test label")
+    if labels.ndim != 1 or not np.isin(labels, range(len(CLASS_NAMES))).all():
+        raise ValueError("Invalid test class indices")
+    np.savez_compressed(
+        path,
+        x_test=quantize_int8(features, scale, zero_point),
+        y_test=np.eye(len(CLASS_NAMES), dtype=np.float32)[labels],
+    )
 
 
 def export_board_samples(
@@ -34,17 +50,28 @@ def export_board_samples(
         samples_dir = project_path(config, samples_dir)
     samples_dir.mkdir(parents=True, exist_ok=True)
     details = tflite_details(model_path)
+    if not details["fully_integer_io"]:
+        raise ValueError("Board samples require a signed INT8 model")
     scale = float(details["input"]["scale"])
     zero_point = int(details["input"]["zero_point"])
+    export_validation_data(
+        samples_dir / "validation_data.npz", data["x_test"], data["y_test"], scale, zero_point
+    )
     per_class = int(config["samples"]["per_class"])
     manifest: dict[str, Any] = {
         "model": str(model_path),
         "tensor_shape_nhwc": [1, 1, 512, 1],
         "tensor_dtype": "int8",
         "quantization": {"scale": scale, "zero_point": zero_point},
+        "output_quantization": {
+            "scale": details["output"]["scale"],
+            "zero_point": details["output"]["zero_point"],
+        },
         "byte_order": "512 contiguous signed int8 values in NHWC order",
         "preprocessing": "SNV, clip to +/-8 standard deviations, divide by 8",
         "source_split": "test only",
+        "validation_data": "validation_data.npz",
+        "validation_samples": len(data["y_test"]),
         "samples": [],
     }
     all_float: list[np.ndarray] = []
@@ -70,7 +97,7 @@ def export_board_samples(
         indices = np.asarray(indices_list, dtype=np.int64)
         for ordinal, index in enumerate(indices, start=1):
             tensor = data["x_test"][index : index + 1].astype(np.float32)
-            quantized = np.clip(np.rint(tensor / scale + zero_point), -128, 127).astype(np.int8)
+            quantized = quantize_int8(tensor, scale, zero_point)
             stem = f"{class_name.lower()}_{ordinal}"
             np.save(samples_dir / f"{stem}_float32.npy", tensor, allow_pickle=False)
             np.save(samples_dir / f"{stem}_int8.npy", quantized, allow_pickle=False)
@@ -82,6 +109,7 @@ def export_board_samples(
                 {
                     "name": stem,
                     "sample_id": str(data["sample_id_test"][index]),
+                    "test_index": int(index),
                     "true_class_index": label,
                     "true_class": class_name,
                     "concentration_fraction": float(data["concentration_fraction_test"][index]),
@@ -94,8 +122,6 @@ def export_board_samples(
             )
     float_batch = np.concatenate(all_float, axis=0)
     int8_batch = np.concatenate(all_int8, axis=0)
-    from .evaluation import predict_tflite
-
     host_probabilities = predict_tflite(model_path, float_batch)
     for sample_record, probabilities in zip(manifest["samples"], host_probabilities, strict=True):
         predicted_index = int(np.argmax(probabilities))
