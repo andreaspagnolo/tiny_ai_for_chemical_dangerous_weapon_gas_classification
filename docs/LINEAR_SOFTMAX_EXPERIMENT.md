@@ -64,7 +64,7 @@ laboratories, matrices, interferents, unknown substances or field samples.
 - output scale `0.00390625`, zero point `-128`.
 
 Use `make analyze` to inspect Neural-ART mapping with the local ST Edge AI
-Core compiler. The [board workflow](../README.md#stm32n6-inference)
+Core compiler. The [board workflow](HARDWARE.md#stm32n6-inference)
 uses the same INT8 model and the real held-out inputs.
 
 ## Commands
