@@ -1,6 +1,6 @@
 # Tiny AI for Raman classification on STM32
 
-[Guida completa in italiano](../README.md) · [Italian lab manual (PDF)](Guida_test_STM32N6_ISPU_IT.pdf)
+[Step-by-step hardware guide](../README.md) · [Italian lab manual (PDF)](Guida_test_STM32N6_ISPU_IT.pdf)
 
 All command examples below assume the repository root as the working directory.
 
